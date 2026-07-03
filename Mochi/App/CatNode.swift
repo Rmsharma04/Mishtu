@@ -15,9 +15,12 @@ final class CatNode: SKNode {
 
     private var eyes: [SKNode] = []
     private var pupils: [SKShapeNode] = []
+    private var whiskers: [SKShapeNode] = []
     private var tail: SKShapeNode?
     private var leftEar: SKNode?
     private var rightEar: SKNode?
+    private var leftEarInner: SKNode?
+    private var rightEarInner: SKNode?
 
     private let lookRadius: CGFloat = 250
     private let maxHeadTurn = CGFloat(25 * Double.pi / 180)
@@ -36,14 +39,35 @@ final class CatNode: SKNode {
     private var walkBounds: (left: CGFloat, right: CGFloat, y: CGFloat)?
     private var isSleeping = false
     private var isPetting = false
+    private var speechBubble: SpeechBubbleNode?
+    private var behaviorState: MochiBehaviorState = .idle
+
+    private let walkEyeReachRatio: CGFloat = 0.42
 
     private var mouthNode: SKShapeNode!
     private var purrLines: [SKShapeNode] = []
 
-    // MARK: - Default pose anchors
+    private(set) var facingDirection: MochiFacingDirection = .right
+    private var isTurning = false
+
+    // MARK: - Canonical pose (right-facing reference; X is directed per facing)
+
+    private struct BodyLayout {
+        var head: CGPoint
+        var body: CGPoint
+        var backPawLeft: CGPoint
+        var backPawRight: CGPoint
+        var frontPawLeft: CGPoint
+        var frontPawRight: CGPoint
+        var toeBeanLeft: CGPoint
+        var toeBeanRight: CGPoint
+        var tailPosition: CGPoint
+        var tailAngle: CGFloat
+        var headRotation: CGFloat
+    }
 
     private enum Pose {
-        static let head = CGPoint(x: 0, y: 26)
+        static let headY: CGFloat = 26
         static let body = CGPoint(x: 0, y: -16)
         static let backPawL = CGPoint(x: -22, y: -36)
         static let backPawR = CGPoint(x: 22, y: -36)
@@ -51,8 +75,8 @@ final class CatNode: SKNode {
         static let frontPawR = CGPoint(x: 16, y: -42)
         static let toeBeanL = CGPoint(x: -16, y: -44)
         static let toeBeanR = CGPoint(x: 16, y: -44)
-        static let tailPos = CGPoint(x: -34, y: -6)
-        static let tailAngle: CGFloat = 0
+        static let tailY: CGFloat = -6
+        static let tailBackX: CGFloat = 34
         static let frontPawZ: CGFloat = 8
     }
 
@@ -61,6 +85,8 @@ final class CatNode: SKNode {
         addChild(content)
         content.addChild(headGroup)
         buildCat()
+        applyBodyLayout(neutralBodyLayout(), animated: false, key: "behaviorPose")
+        applyHeadFacingLayout()
         startBreathing()
         scheduleBlink()
         startTailSway()
@@ -73,13 +99,174 @@ final class CatNode: SKNode {
     func configureWalkBounds(leftX: CGFloat, rightX: CGFloat, y: CGFloat) {
         walkBounds = (leftX, rightX, y)
         position = CGPoint(x: leftX, y: y)
-        content.xScale = 1
+        facingDirection = .right
+        applyBodyLayout(neutralBodyLayout(), animated: false, key: "behaviorPose")
+        applyHeadFacingLayout()
     }
 
     var isPettingActive: Bool { isPetting }
 
+    // MARK: - Directed geometry
+
+    private func dirX(_ x: CGFloat) -> CGFloat {
+        facingDirection == .right ? x : -x
+    }
+
+    private func directed(x: CGFloat, y: CGFloat) -> CGPoint {
+        CGPoint(x: dirX(x), y: y)
+    }
+
+    private func directedAngle(_ angle: CGFloat) -> CGFloat {
+        facingDirection == .right ? angle : -angle
+    }
+
+    private func neutralBodyLayout() -> BodyLayout {
+        BodyLayout(
+            head: CGPoint(x: 0, y: Pose.headY),
+            body: Pose.body,
+            backPawLeft: Pose.backPawL,
+            backPawRight: Pose.backPawR,
+            frontPawLeft: Pose.frontPawL,
+            frontPawRight: Pose.frontPawR,
+            toeBeanLeft: Pose.toeBeanL,
+            toeBeanRight: Pose.toeBeanR,
+            tailPosition: directed(x: -Pose.tailBackX, y: Pose.tailY),
+            tailAngle: 0,
+            headRotation: 0
+        )
+    }
+
+    private func bodyLayout(for facing: MochiFacingDirection) -> BodyLayout {
+        let sign: CGFloat = facing == .right ? 1 : -1
+        func dx(_ x: CGFloat) -> CGFloat { x * sign }
+        return BodyLayout(
+            head: CGPoint(x: 0, y: Pose.headY),
+            body: Pose.body,
+            backPawLeft: CGPoint(x: dx(-22), y: -36),
+            backPawRight: CGPoint(x: dx(22), y: -36),
+            frontPawLeft: CGPoint(x: dx(-16), y: -42),
+            frontPawRight: CGPoint(x: dx(16), y: -42),
+            toeBeanLeft: CGPoint(x: dx(-16), y: -44),
+            toeBeanRight: CGPoint(x: dx(16), y: -44),
+            tailPosition: CGPoint(x: dx(-Pose.tailBackX), y: Pose.tailY),
+            tailAngle: 0,
+            headRotation: 0
+        )
+    }
+
+    private func applyBodyLayout(_ layout: BodyLayout, animated: Bool, key: String) {
+        let d = animated ? 0.35 : 0.0
+
+        headGroup.run(SKAction.group([
+            SKAction.move(to: layout.head, duration: d),
+            SKAction.rotate(toAngle: layout.headRotation, duration: d, shortestUnitArc: true),
+            SKAction.scale(to: 1.0, duration: d)
+        ]), withKey: key)
+
+        bodyNode.run(SKAction.group([
+            SKAction.move(to: layout.body, duration: d),
+            SKAction.scale(to: 1.0, duration: d)
+        ]), withKey: key)
+
+        backPawLeft.run(SKAction.group([
+            SKAction.move(to: layout.backPawLeft, duration: d),
+            SKAction.scale(to: 1.0, duration: d)
+        ]), withKey: key)
+        backPawRight.run(SKAction.group([
+            SKAction.move(to: layout.backPawRight, duration: d),
+            SKAction.scale(to: 1.0, duration: d)
+        ]), withKey: key)
+
+        frontPawLeft.zPosition = Pose.frontPawZ
+        frontPawLeft.run(SKAction.group([
+            SKAction.move(to: layout.frontPawLeft, duration: d),
+            SKAction.scale(to: 1.0, duration: d)
+        ]), withKey: key)
+        frontPawRight.run(SKAction.group([
+            SKAction.move(to: layout.frontPawRight, duration: d),
+            SKAction.scale(to: 1.0, duration: d)
+        ]), withKey: key)
+
+        toeBeanLeft.run(SKAction.move(to: layout.toeBeanLeft, duration: d), withKey: key)
+        toeBeanRight.run(SKAction.move(to: layout.toeBeanRight, duration: d), withKey: key)
+
+        tail?.run(SKAction.group([
+            SKAction.move(to: layout.tailPosition, duration: d),
+            SKAction.rotate(toAngle: layout.tailAngle, duration: d, shortestUnitArc: true)
+        ]), withKey: key)
+    }
+
+    private func applyHeadFacingLayout() {
+        leftEar?.position = directed(x: -24, y: 28)
+        rightEar?.position = directed(x: 24, y: 28)
+        leftEarInner?.position = directed(x: -26, y: 32)
+        rightEarInner?.position = directed(x: 26, y: 32)
+
+        for (index, eye) in eyes.enumerated() {
+            let side: CGFloat = index == 0 ? -14 : 14
+            eye.position = directed(x: side, y: 8)
+        }
+
+        updateWhiskers()
+        updateTailPath()
+        updatePawDepth()
+    }
+
+    private func updateWhiskers() {
+        let specs: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (-12, 0, -48, 8), (-12, -4, -50, -2), (-12, -8, -48, -12),
+            (12, 0, 48, 8), (12, -4, 50, -2), (12, -8, 48, -12)
+        ]
+        for (index, spec) in specs.enumerated() {
+            guard index < whiskers.count else { break }
+            let (x1, y1, x2, y2) = spec
+            let start = directed(x: x1, y: y1)
+            let end = directed(x: x2, y: y2)
+            whiskers[index].path = linePath(from: start, to: end)
+        }
+    }
+
+    private func updateTailPath() {
+        tail?.path = tailPath(facing: facingDirection)
+    }
+
+    private func updatePawDepth() {
+        let nearZ = Pose.frontPawZ
+        let farZ = Pose.frontPawZ - 4
+        switch facingDirection {
+        case .right:
+            frontPawRight.zPosition = nearZ
+            frontPawLeft.zPosition = farZ
+            backPawRight.zPosition = farZ - 1
+            backPawLeft.zPosition = -1
+        case .left:
+            frontPawLeft.zPosition = nearZ
+            frontPawRight.zPosition = farZ
+            backPawLeft.zPosition = farZ - 1
+            backPawRight.zPosition = -1
+        }
+    }
+
+    func showSpeechBubble(text: String, completion: @escaping () -> Void) {
+        speechBubble?.removeAllActions()
+        speechBubble?.removeFromParent()
+
+        let bubble = SpeechBubbleNode()
+        bubble.position = CGPoint(x: 0, y: 102)
+        bubble.zPosition = 180
+        addChild(bubble)
+        speechBubble = bubble
+
+        bubble.present(text: text) { [weak self] in
+            self?.speechBubble?.removeFromParent()
+            self?.speechBubble = nil
+            completion()
+        }
+    }
+
     func applyBehavior(_ state: MochiBehaviorState) {
         guard !isPetting else { return }
+        behaviorState = state
         clearStateAnimations()
 
         switch state {
@@ -101,21 +288,23 @@ final class CatNode: SKNode {
     // MARK: - Behavior poses
 
     private func applyIdlePose() {
-        restoreNeutralPose(animated: true)
+        applyBodyLayout(neutralBodyLayout(), animated: true, key: "behaviorPose")
+        applyHeadFacingLayout()
+        openEyes()
         resumeTailSway()
     }
 
     private func applyWalkPose() {
-        restoreNeutralPose(animated: false)
-        resumeTailSway()
+        applyBodyLayout(neutralBodyLayout(), animated: false, key: "behaviorPose")
+        applyHeadFacingLayout()
         startWalkCycle()
         startWalkAnimations()
     }
 
     private func applySitPose() {
         pauseTailSway()
-
         let d: TimeInterval = 0.45
+
         bodyNode.run(SKAction.group([
             SKAction.move(to: CGPoint(x: 0, y: -24), duration: d),
             SKAction.scaleY(to: 0.82, duration: d)
@@ -126,34 +315,32 @@ final class CatNode: SKNode {
             SKAction.scaleY(to: 0.94, duration: d)
         ]), withKey: "behaviorPose")
 
-        // Front paws together
-        let pawTogether = CGPoint(x: -5, y: -38)
+        let pawNear = directed(x: 5, y: -38)
+        let pawFar = directed(x: -5, y: -38)
         frontPawLeft.run(SKAction.group([
-            SKAction.move(to: pawTogether, duration: d),
+            SKAction.move(to: facingDirection == .right ? pawFar : pawNear, duration: d),
             SKAction.scale(to: 1.05, duration: d)
         ]), withKey: "behaviorPose")
         frontPawRight.run(SKAction.group([
-            SKAction.move(to: CGPoint(x: 5, y: -38), duration: d),
+            SKAction.move(to: facingDirection == .right ? pawNear : pawFar, duration: d),
             SKAction.scale(to: 1.05, duration: d)
         ]), withKey: "behaviorPose")
 
-        backPawLeft.run(SKAction.move(to: CGPoint(x: -18, y: -32), duration: d), withKey: "behaviorPose")
-        backPawRight.run(SKAction.move(to: CGPoint(x: 18, y: -32), duration: d), withKey: "behaviorPose")
+        backPawLeft.run(SKAction.move(to: directed(x: -18, y: -32), duration: d), withKey: "behaviorPose")
+        backPawRight.run(SKAction.move(to: directed(x: 18, y: -32), duration: d), withKey: "behaviorPose")
+        toeBeanLeft.run(SKAction.move(to: directed(x: -5, y: -40), duration: d), withKey: "behaviorPose")
+        toeBeanRight.run(SKAction.move(to: directed(x: 5, y: -40), duration: d), withKey: "behaviorPose")
 
-        toeBeanLeft.run(SKAction.move(to: CGPoint(x: -5, y: -40), duration: d), withKey: "behaviorPose")
-        toeBeanRight.run(SKAction.move(to: CGPoint(x: 5, y: -40), duration: d), withKey: "behaviorPose")
-
-        // Tail wraps around body
         tail?.run(SKAction.group([
-            SKAction.move(to: CGPoint(x: -20, y: -18), duration: d),
-            SKAction.rotate(toAngle: 1.1, duration: d, shortestUnitArc: true)
+            SKAction.move(to: directed(x: 20, y: -18), duration: d),
+            SKAction.rotate(toAngle: directedAngle(1.1), duration: d, shortestUnitArc: true)
         ]), withKey: "behaviorPose")
     }
 
     private func applyStretchPose() {
         pauseTailSway()
-
         let d: TimeInterval = 0.5
+
         bodyNode.run(SKAction.group([
             SKAction.scaleX(to: 1.06, duration: d),
             SKAction.scaleY(to: 1.28, duration: d),
@@ -162,43 +349,43 @@ final class CatNode: SKNode {
 
         headGroup.run(SKAction.move(to: CGPoint(x: 0, y: 34), duration: d), withKey: "behaviorPose")
 
-        // Front paws extend forward
         frontPawLeft.run(SKAction.group([
-            SKAction.move(to: CGPoint(x: -20, y: -54), duration: d),
+            SKAction.move(to: directed(x: -20, y: -54), duration: d),
             SKAction.scaleY(to: 1.2, duration: d)
         ]), withKey: "behaviorPose")
         frontPawRight.run(SKAction.group([
-            SKAction.move(to: CGPoint(x: 20, y: -54), duration: d),
+            SKAction.move(to: directed(x: 20, y: -54), duration: d),
             SKAction.scaleY(to: 1.2, duration: d)
         ]), withKey: "behaviorPose")
 
-        toeBeanLeft.run(SKAction.move(to: CGPoint(x: -20, y: -58), duration: d), withKey: "behaviorPose")
-        toeBeanRight.run(SKAction.move(to: CGPoint(x: 20, y: -58), duration: d), withKey: "behaviorPose")
+        toeBeanLeft.run(SKAction.move(to: directed(x: -20, y: -58), duration: d), withKey: "behaviorPose")
+        toeBeanRight.run(SKAction.move(to: directed(x: 20, y: -58), duration: d), withKey: "behaviorPose")
 
         tail?.run(SKAction.group([
-            SKAction.rotate(toAngle: -0.55, duration: d, shortestUnitArc: true),
-            SKAction.move(to: CGPoint(x: -30, y: 4), duration: d)
+            SKAction.rotate(toAngle: directedAngle(-0.55), duration: d, shortestUnitArc: true),
+            SKAction.move(to: directed(x: 30, y: 4), duration: d)
         ]), withKey: "behaviorPose")
     }
 
     private func applyGroomPose() {
         pauseTailSway()
-        restoreNeutralPose(animated: false)
+        applyBodyLayout(neutralBodyLayout(), animated: false, key: "behaviorPose")
+        applyHeadFacingLayout()
 
-        frontPawLeft.zPosition = 20
-        let raise = SKAction.move(to: CGPoint(x: -8, y: 10), duration: 0.4)
+        let groomPaw = facingDirection == .right ? frontPawLeft : frontPawRight
+        groomPaw?.zPosition = 20
+        let raise = SKAction.move(to: directed(x: -8, y: 10), duration: 0.4)
         raise.timingMode = .easeOut
-        frontPawLeft.run(raise, withKey: "behaviorPose")
+        groomPaw?.run(raise, withKey: "behaviorPose")
 
-        // Head leans toward paw + repeat grooming motion
         let headGroom = SKAction.repeatForever(SKAction.sequence([
             SKAction.group([
-                SKAction.rotate(toAngle: 0.32, duration: 0.28, shortestUnitArc: true),
-                SKAction.move(to: CGPoint(x: -4, y: 28), duration: 0.28)
+                SKAction.rotate(toAngle: directedAngle(0.32), duration: 0.28, shortestUnitArc: true),
+                SKAction.move(to: directed(x: -4, y: 28), duration: 0.28)
             ]),
             SKAction.wait(forDuration: 0.08),
             SKAction.group([
-                SKAction.rotate(toAngle: 0.14, duration: 0.28, shortestUnitArc: true),
+                SKAction.rotate(toAngle: directedAngle(0.14), duration: 0.28, shortestUnitArc: true),
                 SKAction.move(to: CGPoint(x: 0, y: 26), duration: 0.28)
             ]),
             SKAction.wait(forDuration: 0.12)
@@ -207,11 +394,11 @@ final class CatNode: SKNode {
         headGroup.run(headGroom, withKey: "behaviorPose")
 
         let pawGroom = SKAction.repeatForever(SKAction.sequence([
-            SKAction.move(to: CGPoint(x: -2, y: 18), duration: 0.28),
-            SKAction.move(to: CGPoint(x: -10, y: 8), duration: 0.28)
+            SKAction.move(to: directed(x: -2, y: 18), duration: 0.28),
+            SKAction.move(to: directed(x: -10, y: 8), duration: 0.28)
         ]))
         pawGroom.timingMode = .easeInEaseOut
-        frontPawLeft.run(pawGroom, withKey: "groomPaw")
+        groomPaw?.run(pawGroom, withKey: "groomPaw")
     }
 
     private func applySleepPose() {
@@ -221,33 +408,31 @@ final class CatNode: SKNode {
         startSleepBreathing()
 
         let d: TimeInterval = 0.55
-
-        // Curl into a ball
         content.run(SKAction.scale(to: 0.92, duration: d), withKey: "behaviorPose")
 
         bodyNode.run(SKAction.group([
-            SKAction.move(to: CGPoint(x: 4, y: -22), duration: d),
+            SKAction.move(to: directed(x: 4, y: -22), duration: d),
             SKAction.scaleX(to: 1.12, duration: d),
             SKAction.scaleY(to: 0.78, duration: d)
         ]), withKey: "behaviorPose")
 
         headGroup.run(SKAction.group([
-            SKAction.move(to: CGPoint(x: 10, y: 2), duration: d),
-            SKAction.rotate(toAngle: 0.55, duration: d, shortestUnitArc: true),
+            SKAction.move(to: directed(x: 10, y: 2), duration: d),
+            SKAction.rotate(toAngle: directedAngle(0.55), duration: d, shortestUnitArc: true),
             SKAction.scale(to: 0.88, duration: d)
         ]), withKey: "behaviorPose")
 
-        frontPawLeft.run(SKAction.move(to: CGPoint(x: 8, y: -28), duration: d), withKey: "behaviorPose")
-        frontPawRight.run(SKAction.move(to: CGPoint(x: 16, y: -26), duration: d), withKey: "behaviorPose")
-        backPawLeft.run(SKAction.move(to: CGPoint(x: -8, y: -28), duration: d), withKey: "behaviorPose")
-        backPawRight.run(SKAction.move(to: CGPoint(x: 4, y: -30), duration: d), withKey: "behaviorPose")
+        frontPawLeft.run(SKAction.move(to: directed(x: 8, y: -28), duration: d), withKey: "behaviorPose")
+        frontPawRight.run(SKAction.move(to: directed(x: 16, y: -26), duration: d), withKey: "behaviorPose")
+        backPawLeft.run(SKAction.move(to: directed(x: -8, y: -28), duration: d), withKey: "behaviorPose")
+        backPawRight.run(SKAction.move(to: directed(x: 4, y: -30), duration: d), withKey: "behaviorPose")
 
         toeBeanLeft.isHidden = true
         toeBeanRight.isHidden = true
 
         tail?.run(SKAction.group([
-            SKAction.move(to: CGPoint(x: -8, y: -20), duration: d),
-            SKAction.rotate(toAngle: 1.45, duration: d, shortestUnitArc: true)
+            SKAction.move(to: directed(x: 8, y: -20), duration: d),
+            SKAction.rotate(toAngle: directedAngle(1.45), duration: d, shortestUnitArc: true)
         ]), withKey: "behaviorPose")
     }
 
@@ -255,31 +440,36 @@ final class CatNode: SKNode {
 
     private func startWalkCycle() {
         guard let bounds = walkBounds else { return }
+        removeAction(forKey: "walk")
+        beginWalkLeg(direction: .right, destinationX: bounds.right, bounds: bounds)
+    }
 
-        let walkDuration: TimeInterval = 4.0
-        let stopDuration: TimeInterval = 1.0
-
-        let faceRight = SKAction.run { [weak self] in self?.content.xScale = 1 }
-        let faceLeft = SKAction.run { [weak self] in self?.content.xScale = -1 }
-
-        let walkRight = SKAction.move(to: CGPoint(x: bounds.right, y: bounds.y), duration: walkDuration)
-        walkRight.timingMode = .easeInEaseOut
-
-        let walkLeft = SKAction.move(to: CGPoint(x: bounds.left, y: bounds.y), duration: walkDuration)
-        walkLeft.timingMode = .easeInEaseOut
-
-        let stop = SKAction.wait(forDuration: stopDuration)
-
-        run(SKAction.repeatForever(SKAction.sequence([
-            faceRight, walkRight, stop,
-            faceLeft, walkLeft, stop
-        ])), withKey: "walk")
+    private func beginWalkLeg(
+        direction: MochiFacingDirection,
+        destinationX: CGFloat,
+        bounds: (left: CGFloat, right: CGFloat, y: CGFloat)
+    ) {
+        turnToFace(direction) { [weak self] in
+            guard let self else { return }
+            let move = SKAction.move(to: CGPoint(x: destinationX, y: bounds.y), duration: 4.0)
+            move.timingMode = .easeInEaseOut
+            self.run(SKAction.sequence([
+                move,
+                SKAction.wait(forDuration: 1.0),
+                SKAction.run { [weak self] in
+                    guard let self else { return }
+                    if destinationX >= bounds.right - 1 {
+                        self.beginWalkLeg(direction: .left, destinationX: bounds.left, bounds: bounds)
+                    } else {
+                        self.beginWalkLeg(direction: .right, destinationX: bounds.right, bounds: bounds)
+                    }
+                }
+            ]), withKey: "walk")
+        }
     }
 
     private func startWalkAnimations() {
         let step: TimeInterval = 0.22
-
-        // Small body bob
         let bob = SKAction.repeatForever(SKAction.sequence([
             SKAction.moveBy(x: 0, y: 2.5, duration: step),
             SKAction.moveBy(x: 0, y: -2.5, duration: step)
@@ -287,11 +477,18 @@ final class CatNode: SKNode {
         bob.timingMode = .easeInEaseOut
         bodyNode.run(bob, withKey: "behaviorPose")
 
-        // Alternate front and back paws
-        animateWalkPaw(frontPawLeft, lift: 6, step: step, delay: 0)
-        animateWalkPaw(backPawRight, lift: 5, step: step, delay: step)
-        animateWalkPaw(frontPawRight, lift: 6, step: step, delay: step * 2)
-        animateWalkPaw(backPawLeft, lift: 5, step: step, delay: step * 3)
+        switch facingDirection {
+        case .right:
+            animateWalkPaw(frontPawRight, lift: 6, step: step, delay: 0)
+            animateWalkPaw(backPawLeft, lift: 5, step: step, delay: step)
+            animateWalkPaw(frontPawLeft, lift: 6, step: step, delay: step * 2)
+            animateWalkPaw(backPawRight, lift: 5, step: step, delay: step * 3)
+        case .left:
+            animateWalkPaw(frontPawLeft, lift: 6, step: step, delay: 0)
+            animateWalkPaw(backPawRight, lift: 5, step: step, delay: step)
+            animateWalkPaw(frontPawRight, lift: 6, step: step, delay: step * 2)
+            animateWalkPaw(backPawLeft, lift: 5, step: step, delay: step * 3)
+        }
     }
 
     private func animateWalkPaw(_ paw: SKShapeNode, lift: CGFloat, step: TimeInterval, delay: TimeInterval) {
@@ -305,10 +502,92 @@ final class CatNode: SKNode {
         paw.run(cycle, withKey: "behaviorPose")
     }
 
+    // MARK: - Turn (pose interpolation, no mirroring, no vertical drift)
+
+    private func turnToFace(_ direction: MochiFacingDirection, completion: @escaping () -> Void) {
+        if facingDirection == direction {
+            completion()
+            return
+        }
+        let duration = Double.random(in: 0.25...0.4)
+        animateTurn(to: direction, duration: duration, completion: completion)
+    }
+
+    private func animateTurn(to target: MochiFacingDirection, duration: TimeInterval, completion: @escaping () -> Void) {
+        guard facingDirection != target else {
+            completion()
+            return
+        }
+
+        isTurning = true
+        pauseTailSway()
+
+        let from = bodyLayout(for: facingDirection)
+        let to = bodyLayout(for: target)
+
+        let headDuration = duration * 0.55
+        let bodyDuration = duration * 0.85
+        let tailDelay = duration * 0.18
+        let tailMoveDuration = duration - tailDelay
+
+        headGroup.removeAction(forKey: "turn")
+        bodyNode.removeAction(forKey: "turn")
+        tail?.removeAction(forKey: "turn")
+        for paw in [backPawLeft, backPawRight, frontPawLeft, frontPawRight, toeBeanLeft, toeBeanRight] {
+            paw?.removeAction(forKey: "turn")
+        }
+
+        headGroup.run(SKAction.group([
+            SKAction.move(to: to.head, duration: headDuration),
+            SKAction.rotate(toAngle: to.headRotation, duration: headDuration, shortestUnitArc: true)
+        ]), withKey: "turn")
+
+        let bodyParts: [(SKShapeNode?, CGPoint)] = [
+            (bodyNode, to.body),
+            (backPawLeft, to.backPawLeft),
+            (backPawRight, to.backPawRight),
+            (frontPawLeft, to.frontPawLeft),
+            (frontPawRight, to.frontPawRight),
+            (toeBeanLeft, to.toeBeanLeft),
+            (toeBeanRight, to.toeBeanRight)
+        ]
+        for (node, point) in bodyParts {
+            node?.run(SKAction.move(to: point, duration: bodyDuration), withKey: "turn")
+        }
+
+        tail?.run(SKAction.sequence([
+            SKAction.wait(forDuration: tailDelay),
+            SKAction.group([
+                SKAction.move(to: to.tailPosition, duration: tailMoveDuration),
+                SKAction.rotate(toAngle: to.tailAngle, duration: tailMoveDuration, shortestUnitArc: true)
+            ])
+        ]), withKey: "turn")
+
+        run(SKAction.sequence([
+            SKAction.wait(forDuration: duration),
+            SKAction.run { [weak self] in
+                guard let self else { return }
+                self.facingDirection = target
+                self.applyBodyLayout(to, animated: false, key: "turn")
+                self.applyHeadFacingLayout()
+                self.isTurning = false
+                if self.behaviorState == .idle || self.behaviorState == .walk {
+                    self.resumeTailSway()
+                }
+                completion()
+            }
+        ]), withKey: "turnGate")
+    }
+
     // MARK: - Pose reset
 
     private func clearStateAnimations() {
         removeAction(forKey: "walk")
+        removeAction(forKey: "turnGate")
+        headGroup.removeAction(forKey: "turn")
+        bodyNode.removeAction(forKey: "turn")
+        tail?.removeAction(forKey: "turn")
+        isTurning = false
 
         let nodes: [SKNode?] = [
             content, headGroup, bodyNode, tail,
@@ -317,8 +596,10 @@ final class CatNode: SKNode {
         ]
         for node in nodes {
             node?.removeAction(forKey: "behaviorPose")
+            node?.removeAction(forKey: "turn")
         }
         frontPawLeft?.removeAction(forKey: "groomPaw")
+        frontPawRight?.removeAction(forKey: "groomPaw")
 
         if isSleeping {
             content.removeAction(forKey: "sleepBreath")
@@ -327,52 +608,6 @@ final class CatNode: SKNode {
         isSleeping = false
         toeBeanLeft.isHidden = false
         toeBeanRight.isHidden = false
-    }
-
-    private func restoreNeutralPose(animated: Bool) {
-        let d = animated ? 0.35 : 0.0
-
-        content.run(SKAction.scale(to: 1.0, duration: d), withKey: "behaviorPose")
-
-        headGroup.run(SKAction.group([
-            SKAction.move(to: Pose.head, duration: d),
-            SKAction.rotate(toAngle: 0, duration: d, shortestUnitArc: true),
-            SKAction.scale(to: 1.0, duration: d)
-        ]), withKey: "behaviorPose")
-
-        bodyNode.run(SKAction.group([
-            SKAction.move(to: Pose.body, duration: d),
-            SKAction.scale(to: 1.0, duration: d)
-        ]), withKey: "behaviorPose")
-
-        backPawLeft.run(SKAction.group([
-            SKAction.move(to: Pose.backPawL, duration: d),
-            SKAction.scale(to: 1.0, duration: d)
-        ]), withKey: "behaviorPose")
-        backPawRight.run(SKAction.group([
-            SKAction.move(to: Pose.backPawR, duration: d),
-            SKAction.scale(to: 1.0, duration: d)
-        ]), withKey: "behaviorPose")
-
-        frontPawLeft.zPosition = Pose.frontPawZ
-        frontPawLeft.run(SKAction.group([
-            SKAction.move(to: Pose.frontPawL, duration: d),
-            SKAction.scale(to: 1.0, duration: d)
-        ]), withKey: "behaviorPose")
-        frontPawRight.run(SKAction.group([
-            SKAction.move(to: Pose.frontPawR, duration: d),
-            SKAction.scale(to: 1.0, duration: d)
-        ]), withKey: "behaviorPose")
-
-        toeBeanLeft.run(SKAction.move(to: Pose.toeBeanL, duration: d), withKey: "behaviorPose")
-        toeBeanRight.run(SKAction.move(to: Pose.toeBeanR, duration: d), withKey: "behaviorPose")
-
-        tail?.run(SKAction.group([
-            SKAction.move(to: Pose.tailPos, duration: d),
-            SKAction.rotate(toAngle: Pose.tailAngle, duration: d, shortestUnitArc: true)
-        ]), withKey: "behaviorPose")
-
-        openEyes()
     }
 
     private func pauseTailSway() {
@@ -437,7 +672,7 @@ final class CatNode: SKNode {
             line.strokeColor = brown.withAlphaComponent(0.4)
             line.lineWidth = 1.3
             line.lineCap = .round
-            line.position = CGPoint(x: 36 + CGFloat(index) * 5, y: CGFloat(index - 1) * 3)
+            line.position = directed(x: 36 + CGFloat(index) * 5, y: CGFloat(index - 1) * 3)
             line.alpha = 0
             line.zPosition = 15
             content.addChild(line)
@@ -449,7 +684,7 @@ final class CatNode: SKNode {
                 SKAction.wait(forDuration: Double(index) * 0.1),
                 SKAction.fadeAlpha(to: 0.75, duration: 0.12),
                 SKAction.group([
-                    SKAction.moveBy(x: 5, y: 1, duration: 0.3),
+                    SKAction.moveBy(x: dirX(5), y: 1, duration: 0.3),
                     SKAction.fadeOut(withDuration: 0.3)
                 ]),
                 SKAction.run {
@@ -465,10 +700,7 @@ final class CatNode: SKNode {
         isPetting = false
         removeAction(forKey: "petting")
         content.removeAction(forKey: "purr")
-
-        let facing = content.xScale >= 0 ? CGFloat(1) : CGFloat(-1)
         content.position = .zero
-        content.xScale = facing
         content.yScale = 1
 
         purrLines.forEach { $0.removeFromParent() }
@@ -503,7 +735,46 @@ final class CatNode: SKNode {
         }
     }
 
-    // MARK: - Cursor look (unchanged)
+    // MARK: - Cursor look
+
+    private enum CursorAttention {
+        case none
+        case walkGlance
+        case full
+
+        var tracksHead: Bool {
+            switch self {
+            case .full: return true
+            case .walkGlance, .none: return false
+            }
+        }
+
+        var tracksEyes: Bool {
+            switch self {
+            case .none: return false
+            case .walkGlance, .full: return true
+            }
+        }
+
+        var headMayDriveRotation: Bool { tracksHead }
+    }
+
+    private func cursorAttention() -> CursorAttention {
+        if isPetting { return .full }
+        switch behaviorState {
+        case .idle, .sit: return .full
+        case .walk: return .walkGlance
+        case .sleep, .groom, .stretch: return .none
+        }
+    }
+
+    private var headLookBlockedByPose: Bool {
+        if isTurning { return true }
+        switch behaviorState {
+        case .groom, .stretch, .sleep: return true
+        default: return isSleeping
+        }
+    }
 
     func updateCursorLook(at scenePoint: CGPoint) {
         updateCursorLook(at: scenePoint, deltaTime: lookTick)
@@ -520,7 +791,8 @@ final class CatNode: SKNode {
         isPetting = true
 
         clearStateAnimations()
-        restoreNeutralPose(animated: false)
+        applyBodyLayout(neutralBodyLayout(), animated: false, key: "behaviorPose")
+        applyHeadFacingLayout()
         pauseTailSway()
 
         faceCursorImmediately(at: scenePoint)
@@ -541,6 +813,15 @@ final class CatNode: SKNode {
     func updateCursorLook(at scenePoint: CGPoint, deltaTime: TimeInterval) {
         guard let scene else { return }
 
+        let attention = cursorAttention()
+
+        if attention == .none {
+            targetHeadAngle = 0
+            targetPupilOffset = neutralPupilOffset
+            applySmoothLook(deltaTime: deltaTime, attention: attention)
+            return
+        }
+
         let headScene = content.convert(headGroup.position, to: scene)
         let dx = scenePoint.x - headScene.x
         let dy = scenePoint.y - headScene.y
@@ -550,43 +831,67 @@ final class CatNode: SKNode {
 
         if isCursorNear {
             let worldAngle = atan2(dy, dx)
-            let facing: CGFloat = content.xScale >= 0 ? 0 : .pi
+            let facing: CGFloat = facingDirection == .right ? 0 : .pi
             var relative = worldAngle - facing
             while relative > .pi { relative -= 2 * .pi }
             while relative < -.pi { relative += 2 * .pi }
 
-            targetHeadAngle = relative.clamped(to: -maxHeadTurn...maxHeadTurn)
+            let headLimit = maxHeadTurn
+            let pupilLimit = attention == .walkGlance ? maxPupilShift * walkEyeReachRatio : maxPupilShift
+
+            targetHeadAngle = attention.tracksHead
+                ? relative.clamped(to: -headLimit...headLimit)
+                : 0
 
             let intensity = min(distance / lookRadius, 1)
-            let pupilReach = min(abs(relative) / maxHeadTurn, 1.15)
+            let pupilReach = min(abs(relative) / max(maxHeadTurn, 0.001), 1.15)
             targetPupilOffset = CGPoint(
-                x: cos(relative) * maxPupilShift * intensity * pupilReach,
-                y: sin(relative) * maxPupilShift * intensity * pupilReach - 1
+                x: cos(relative) * pupilLimit * intensity * pupilReach,
+                y: sin(relative) * pupilLimit * intensity * pupilReach - 1
             )
         } else {
             targetHeadAngle = 0
-            targetPupilOffset = CGPoint(x: 0, y: -1)
+            targetPupilOffset = neutralPupilOffset
         }
 
-        applySmoothLook(deltaTime: deltaTime)
+        applySmoothLook(deltaTime: deltaTime, attention: attention)
     }
 
-    private func applySmoothLook(deltaTime: TimeInterval) {
-        let headResponse = isCursorNear ? trackHeadResponse : returnResponse
-        let eyeResponse = isCursorNear ? trackEyeResponse : returnResponse
+    private var neutralPupilOffset: CGPoint { CGPoint(x: 0, y: -1) }
 
-        headGroup.zRotation = smooth(headGroup.zRotation, targetHeadAngle, deltaTime: deltaTime, response: headResponse)
+    private func applySmoothLook(deltaTime: TimeInterval, attention: CursorAttention) {
+        let tracking = isCursorNear && attention != .none
+        let headResponse = tracking && attention.tracksHead ? trackHeadResponse : returnResponse
+        let eyeResponse = tracking && attention.tracksEyes ? trackEyeResponse : returnResponse
 
-        let earTilt = headGroup.zRotation * earFollowRatio
-        leftEar?.zRotation = smooth(leftEar?.zRotation ?? 0, earTilt, deltaTime: deltaTime, response: headResponse * 1.1)
-        rightEar?.zRotation = smooth(rightEar?.zRotation ?? 0, earTilt, deltaTime: deltaTime, response: headResponse * 1.1)
+        if attention.headMayDriveRotation, !headLookBlockedByPose {
+            headGroup.zRotation = smooth(headGroup.zRotation, targetHeadAngle, deltaTime: deltaTime, response: headResponse)
 
-        for pupil in pupils {
-            let current = pupil.position
-            pupil.position = CGPoint(
-                x: smooth(current.x, targetPupilOffset.x, deltaTime: deltaTime, response: eyeResponse),
-                y: smooth(current.y, targetPupilOffset.y, deltaTime: deltaTime, response: eyeResponse)
-            )
+            let earTilt = headGroup.zRotation * earFollowRatio
+            leftEar?.zRotation = smooth(leftEar?.zRotation ?? 0, earTilt, deltaTime: deltaTime, response: headResponse * 1.1)
+            rightEar?.zRotation = smooth(rightEar?.zRotation ?? 0, earTilt, deltaTime: deltaTime, response: headResponse * 1.1)
+        } else if !headLookBlockedByPose {
+            headGroup.zRotation = smooth(headGroup.zRotation, 0, deltaTime: deltaTime, response: returnResponse)
+            leftEar?.zRotation = smooth(leftEar?.zRotation ?? 0, 0, deltaTime: deltaTime, response: returnResponse * 1.1)
+            rightEar?.zRotation = smooth(rightEar?.zRotation ?? 0, 0, deltaTime: deltaTime, response: returnResponse * 1.1)
+        }
+
+        if attention.tracksEyes, !isSleeping {
+            for pupil in pupils {
+                let current = pupil.position
+                pupil.position = CGPoint(
+                    x: smooth(current.x, targetPupilOffset.x, deltaTime: deltaTime, response: eyeResponse),
+                    y: smooth(current.y, targetPupilOffset.y, deltaTime: deltaTime, response: eyeResponse)
+                )
+            }
+        } else if !isSleeping {
+            for pupil in pupils {
+                let current = pupil.position
+                pupil.position = CGPoint(
+                    x: smooth(current.x, neutralPupilOffset.x, deltaTime: deltaTime, response: returnResponse),
+                    y: smooth(current.y, neutralPupilOffset.y, deltaTime: deltaTime, response: returnResponse)
+                )
+            }
         }
     }
 
@@ -613,14 +918,14 @@ final class CatNode: SKNode {
         let pinkSoft = SKColor(red: 1.00, green: 0.72, blue: 0.76, alpha: 0.55)
         let pupilColor = SKColor(red: 0.14, green: 0.11, blue: 0.10, alpha: 1)
 
-        headGroup.position = Pose.head
+        headGroup.position = CGPoint(x: 0, y: Pose.headY)
 
-        let tailNode = SKShapeNode(path: tailPath())
+        let tailNode = SKShapeNode(path: tailPath(facing: .right))
         tailNode.strokeColor = orange
         tailNode.lineWidth = 9
         tailNode.lineCap = .round
         tailNode.fillColor = .clear
-        tailNode.position = Pose.tailPos
+        tailNode.position = directed(x: -Pose.tailBackX, y: Pose.tailY)
         tailNode.zPosition = -2
         content.addChild(tailNode)
         tail = tailNode
@@ -674,37 +979,51 @@ final class CatNode: SKNode {
         head.zPosition = 2
         headGroup.addChild(head)
 
-        for xOffset in [-24, 24] {
-            let outer = SKShapeNode(path: earPath(width: 24, height: 28))
-            outer.fillColor = orange
-            outer.strokeColor = brown
-            outer.lineWidth = 2
-            outer.position = CGPoint(x: CGFloat(xOffset), y: 28)
-            outer.zPosition = 3
-            if xOffset > 0 { outer.xScale = -1 }
-            headGroup.addChild(outer)
-            if xOffset < 0 { leftEar = outer } else { rightEar = outer }
+        let leftEarOuter = SKShapeNode(path: earPath(width: 24, height: 28))
+        leftEarOuter.fillColor = orange
+        leftEarOuter.strokeColor = brown
+        leftEarOuter.lineWidth = 2
+        leftEarOuter.position = directed(x: -24, y: 28)
+        leftEarOuter.zPosition = 3
+        headGroup.addChild(leftEarOuter)
+        leftEar = leftEarOuter
 
-            let inner = SKShapeNode(path: earPath(width: 12, height: 14))
-            inner.fillColor = pink
-            inner.strokeColor = .clear
-            inner.position = CGPoint(x: CGFloat(xOffset) + (xOffset > 0 ? -2 : 2), y: 32)
-            inner.zPosition = 4
-            if xOffset > 0 { inner.xScale = -1 }
-            headGroup.addChild(inner)
-        }
+        let rightEarOuter = SKShapeNode(path: earPath(width: 24, height: 28, flip: true))
+        rightEarOuter.fillColor = orange
+        rightEarOuter.strokeColor = brown
+        rightEarOuter.lineWidth = 2
+        rightEarOuter.position = directed(x: 24, y: 28)
+        rightEarOuter.zPosition = 3
+        headGroup.addChild(rightEarOuter)
+        rightEar = rightEarOuter
+
+        let leftEarInner = SKShapeNode(path: earPath(width: 12, height: 14, flip: false))
+        leftEarInner.fillColor = pink
+        leftEarInner.strokeColor = .clear
+        leftEarInner.position = directed(x: -26, y: 32)
+        leftEarInner.zPosition = 4
+        headGroup.addChild(leftEarInner)
+        self.leftEarInner = leftEarInner
+
+        let rightEarInner = SKShapeNode(path: earPath(width: 12, height: 14, flip: true))
+        rightEarInner.fillColor = pink
+        rightEarInner.strokeColor = .clear
+        rightEarInner.position = directed(x: 26, y: 32)
+        rightEarInner.zPosition = 4
+        headGroup.addChild(rightEarInner)
+        self.rightEarInner = rightEarInner
 
         for xOffset in [-20, 20] {
             let blush = SKShapeNode(circleOfRadius: 7)
             blush.fillColor = pinkSoft
             blush.strokeColor = .clear
-            blush.position = CGPoint(x: CGFloat(xOffset), y: -8)
+            blush.position = directed(x: CGFloat(xOffset), y: -8)
             blush.zPosition = 4
             headGroup.addChild(blush)
         }
 
         for xOffset in [-14, 14] {
-            let (eye, pupil) = makeEye(at: CGPoint(x: CGFloat(xOffset), y: 8), pupilColor: pupilColor)
+            let (eye, pupil) = makeEye(at: directed(x: CGFloat(xOffset), y: 8), pupilColor: pupilColor)
             eye.zPosition = 5
             headGroup.addChild(eye)
             eyes.append(eye)
@@ -734,13 +1053,19 @@ final class CatNode: SKNode {
             (12, 0, 48, 8), (12, -4, 50, -2), (12, -8, 48, -12)
         ]
         for (x1, y1, x2, y2) in whiskerSpecs {
-            let whisker = SKShapeNode(path: linePath(from: CGPoint(x: x1, y: y1), to: CGPoint(x: x2, y: y2)))
+            let whisker = SKShapeNode(path: linePath(
+                from: directed(x: x1, y: y1),
+                to: directed(x: x2, y: y2)
+            ))
             whisker.strokeColor = brown.withAlphaComponent(0.75)
             whisker.lineWidth = 1.3
             whisker.lineCap = .round
             whisker.zPosition = 7
             headGroup.addChild(whisker)
+            whiskers.append(whisker)
         }
+
+        updatePawDepth()
     }
 
     @discardableResult
@@ -812,7 +1137,7 @@ final class CatNode: SKNode {
     }
 
     private func blink() {
-        guard !isSleeping, !isPetting else { return }
+        guard !isSleeping, !isPetting, cursorAttention().tracksEyes else { return }
         let close = SKAction.scaleY(to: 0.1, duration: 0.05)
         let hold = SKAction.wait(forDuration: 0.15)
         let open = SKAction.scaleY(to: 1.0, duration: 0.05)
@@ -822,21 +1147,31 @@ final class CatNode: SKNode {
     private func startTailSway() {
         guard let tail else { return }
         tail.removeAction(forKey: "tailSway")
-        let swingLeft = SKAction.rotate(toAngle: 0.28, duration: 1.0, shortestUnitArc: true)
-        swingLeft.timingMode = .easeInEaseOut
-        let swingRight = SKAction.rotate(toAngle: -0.18, duration: 1.0, shortestUnitArc: true)
-        swingRight.timingMode = .easeInEaseOut
-        tail.run(SKAction.repeatForever(SKAction.sequence([swingLeft, swingRight])), withKey: "tailSway")
+        let swingA = SKAction.rotate(toAngle: directedAngle(0.28), duration: 1.0, shortestUnitArc: true)
+        swingA.timingMode = .easeInEaseOut
+        let swingB = SKAction.rotate(toAngle: directedAngle(-0.18), duration: 1.0, shortestUnitArc: true)
+        swingB.timingMode = .easeInEaseOut
+        tail.run(SKAction.repeatForever(SKAction.sequence([swingA, swingB])), withKey: "tailSway")
     }
 
     // MARK: - Paths
 
-    private func earPath(width: CGFloat, height: CGFloat) -> CGPath {
+    private func earPath(width: CGFloat, height: CGFloat, flip: Bool = false) -> CGPath {
         let path = CGMutablePath()
+        let sign: CGFloat = flip ? -1 : 1
         path.move(to: CGPoint(x: 0, y: height))
-        path.addQuadCurve(to: CGPoint(x: -width / 2, y: 0), control: CGPoint(x: -width * 0.45, y: height * 0.55))
-        path.addQuadCurve(to: CGPoint(x: width / 2, y: 0), control: CGPoint(x: 0, y: -height * 0.08))
-        path.addQuadCurve(to: CGPoint(x: 0, y: height), control: CGPoint(x: width * 0.45, y: height * 0.55))
+        path.addQuadCurve(
+            to: CGPoint(x: sign * -width / 2, y: 0),
+            control: CGPoint(x: sign * -width * 0.45, y: height * 0.55)
+        )
+        path.addQuadCurve(
+            to: CGPoint(x: sign * width / 2, y: 0),
+            control: CGPoint(x: 0, y: -height * 0.08)
+        )
+        path.addQuadCurve(
+            to: CGPoint(x: 0, y: height),
+            control: CGPoint(x: sign * width * 0.45, y: height * 0.55)
+        )
         path.closeSubpath()
         return path
     }
@@ -891,11 +1226,12 @@ final class CatNode: SKNode {
         return path
     }
 
-    private func tailPath() -> CGPath {
+    private func tailPath(facing: MochiFacingDirection) -> CGPath {
         let path = CGMutablePath()
+        let sign: CGFloat = facing == .right ? -1 : 1
         path.move(to: .zero)
-        path.addQuadCurve(to: CGPoint(x: -14, y: 24), control: CGPoint(x: -4, y: 10))
-        path.addQuadCurve(to: CGPoint(x: -32, y: 48), control: CGPoint(x: -26, y: 34))
+        path.addQuadCurve(to: CGPoint(x: sign * -14, y: 24), control: CGPoint(x: sign * -4, y: 10))
+        path.addQuadCurve(to: CGPoint(x: sign * -32, y: 48), control: CGPoint(x: sign * -26, y: 34))
         return path
     }
 }

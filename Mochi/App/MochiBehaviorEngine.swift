@@ -8,6 +8,9 @@ final class MochiBehaviorEngine {
 
     weak var cat: CatNode?
 
+    /// Called whenever Mochi enters a new behavior state.
+    var onStateDidChange: ((MochiBehaviorState) -> Void)?
+
     private(set) var currentState: MochiBehaviorState = .idle
     private var stateTimer: Timer?
     private var lastState: MochiBehaviorState?
@@ -81,6 +84,7 @@ final class MochiBehaviorEngine {
         guard let cat else { return }
         cat.applyBehavior(state)
         scheduleTransition(from: state)
+        onStateDidChange?(state)
     }
 
     deinit {
@@ -101,6 +105,7 @@ final class MochiBehaviorEngine {
 
         startAnimation(for: state)
         scheduleTransition(from: state)
+        onStateDidChange?(state)
     }
 
     private func startAnimation(for state: MochiBehaviorState) {

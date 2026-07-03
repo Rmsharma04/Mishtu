@@ -67,6 +67,9 @@ enum RedWindowTest {
         skView.cat = cat
         skView.sceneRef = scene
         skView.behaviorEngine = behaviorEngine
+
+        let speechBubbleController = MochiSpeechBubbleController()
+        speechBubbleController.start(cat: cat, behaviorEngine: behaviorEngine)
         print("Cat added")
 
         skView.presentScene(scene)

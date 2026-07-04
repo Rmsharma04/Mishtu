@@ -50,6 +50,12 @@ final class CatNode: SKNode {
     private(set) var facingDirection: MochiFacingDirection = .right
     private var isTurning = false
 
+    private let idleSpritePlayer = MochiSpriteSheetPlayer(
+        config: MochiSpriteSheetConfig(resourceName: "mochi_idle", framesPerSecond: 8)
+    )
+    private var isIdleSpriteActive = false
+    private let idleSpriteTargetHeight: CGFloat = 118
+
     // MARK: - Canonical pose (right-facing reference; X is directed per facing)
 
     private struct BodyLayout {
@@ -288,10 +294,61 @@ final class CatNode: SKNode {
     // MARK: - Behavior poses
 
     private func applyIdlePose() {
+        if beginIdleSpriteAnimation() {
+            return
+        }
+        applyProceduralIdlePose()
+    }
+
+    private func applyProceduralIdlePose() {
+        setProceduralVisualsHidden(false)
         applyBodyLayout(neutralBodyLayout(), animated: true, key: "behaviorPose")
         applyHeadFacingLayout()
         openEyes()
         resumeTailSway()
+    }
+
+    @discardableResult
+    private func beginIdleSpriteAnimation() -> Bool {
+        stopIdleSpriteAnimation()
+
+        guard idleSpritePlayer.load() else { return false }
+        guard idleSpritePlayer.attach(
+            to: content,
+            position: .zero,
+            zPosition: 10,
+            targetHeight: idleSpriteTargetHeight
+        ) != nil else {
+            return false
+        }
+
+        setProceduralVisualsHidden(true)
+        pauseTailSway()
+        idleSpritePlayer.applyFacing(facingDirection)
+        idleSpritePlayer.play()
+        isIdleSpriteActive = true
+        return true
+    }
+
+    private func stopIdleSpriteAnimation() {
+        guard isIdleSpriteActive else { return }
+
+        idleSpritePlayer.stop()
+        idleSpritePlayer.setHidden(true)
+        idleSpritePlayer.applyHeadRotation(0)
+        setProceduralVisualsHidden(false)
+        isIdleSpriteActive = false
+    }
+
+    private func setProceduralVisualsHidden(_ hidden: Bool) {
+        for child in content.children where child !== idleSpritePlayer.spriteNode {
+            child.isHidden = hidden
+        }
+    }
+
+    private func updateIdleSpriteFacing() {
+        guard isIdleSpriteActive else { return }
+        idleSpritePlayer.applyFacing(facingDirection)
     }
 
     private func applyWalkPose() {
@@ -570,8 +627,9 @@ final class CatNode: SKNode {
                 self.facingDirection = target
                 self.applyBodyLayout(to, animated: false, key: "turn")
                 self.applyHeadFacingLayout()
+                self.updateIdleSpriteFacing()
                 self.isTurning = false
-                if self.behaviorState == .idle || self.behaviorState == .walk {
+                if self.behaviorState == .walk || (self.behaviorState == .idle && !self.isIdleSpriteActive) {
                     self.resumeTailSway()
                 }
                 completion()
@@ -582,6 +640,8 @@ final class CatNode: SKNode {
     // MARK: - Pose reset
 
     private func clearStateAnimations() {
+        stopIdleSpriteAnimation()
+
         removeAction(forKey: "walk")
         removeAction(forKey: "turnGate")
         headGroup.removeAction(forKey: "turn")
@@ -870,10 +930,17 @@ final class CatNode: SKNode {
             let earTilt = headGroup.zRotation * earFollowRatio
             leftEar?.zRotation = smooth(leftEar?.zRotation ?? 0, earTilt, deltaTime: deltaTime, response: headResponse * 1.1)
             rightEar?.zRotation = smooth(rightEar?.zRotation ?? 0, earTilt, deltaTime: deltaTime, response: headResponse * 1.1)
+
+            if isIdleSpriteActive {
+                idleSpritePlayer.applyHeadRotation(headGroup.zRotation)
+            }
         } else if !headLookBlockedByPose {
             headGroup.zRotation = smooth(headGroup.zRotation, 0, deltaTime: deltaTime, response: returnResponse)
             leftEar?.zRotation = smooth(leftEar?.zRotation ?? 0, 0, deltaTime: deltaTime, response: returnResponse * 1.1)
             rightEar?.zRotation = smooth(rightEar?.zRotation ?? 0, 0, deltaTime: deltaTime, response: returnResponse * 1.1)
+            if isIdleSpriteActive {
+                idleSpritePlayer.applyHeadRotation(headGroup.zRotation)
+            }
         }
 
         if attention.tracksEyes, !isSleeping {
@@ -1137,7 +1204,7 @@ final class CatNode: SKNode {
     }
 
     private func blink() {
-        guard !isSleeping, !isPetting, cursorAttention().tracksEyes else { return }
+        guard !isIdleSpriteActive, !isSleeping, !isPetting, cursorAttention().tracksEyes else { return }
         let close = SKAction.scaleY(to: 0.1, duration: 0.05)
         let hold = SKAction.wait(forDuration: 0.15)
         let open = SKAction.scaleY(to: 1.0, duration: 0.05)

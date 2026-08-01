@@ -36,7 +36,8 @@ final class CatNode: SKNode {
     private let returnResponse: TimeInterval = 0.65
     private let lookTick: TimeInterval = 0.05
 
-    private var walkBounds: (left: CGFloat, right: CGFloat, y: CGFloat)?
+    private var walkBounds: (left: CGFloat, right: CGFloat)?
+    private var ground: MochiGround?
     private var isSleeping = false
     private var isPetting = false
     private var speechBubble: SpeechBubbleNode?
@@ -54,7 +55,20 @@ final class CatNode: SKNode {
         config: MochiSpriteSheetConfig(resourceName: "mochi_idle", framesPerSecond: 8)
     )
     private var isIdleSpriteActive = false
-    private let idleSpriteTargetHeight: CGFloat = 118
+
+    /// Drawn height of the sprite cat, in points, from feet to ear tips.
+    private let idleSpriteCharacterHeight: CGFloat = 72
+
+    /// Bounds of the neutral standing pose in the space the body parts are authored
+    /// in, where y = 0 is roughly the body centre. Measured once from the built
+    /// geometry so nothing has to guess how far the feet sit below that origin.
+    private var authoredBounds: CGRect = .zero
+
+    /// Shift applied to `content` so that `CatNode`'s own origin is the ground
+    /// contact point: the lowest drawn pixel of the neutral pose lands on y = 0.
+    private var groundContactOffset: CGPoint {
+        CGPoint(x: 0, y: -authoredBounds.minY)
+    }
 
     // MARK: - Canonical pose (right-facing reference; X is directed per facing)
 
@@ -91,6 +105,7 @@ final class CatNode: SKNode {
         addChild(content)
         content.addChild(headGroup)
         buildCat()
+        calibrateGroundContact()
         applyBodyLayout(neutralBodyLayout(), animated: false, key: "behaviorPose")
         applyHeadFacingLayout()
         startBreathing()
@@ -102,12 +117,43 @@ final class CatNode: SKNode {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configureWalkBounds(leftX: CGFloat, rightX: CGFloat, y: CGFloat) {
-        walkBounds = (leftX, rightX, y)
-        position = CGPoint(x: leftX, y: y)
+    func configureGround(_ ground: MochiGround) {
+        self.ground = ground
+        walkBounds = (ground.walkLeftX, ground.walkRightX)
+        position = CGPoint(x: ground.walkLeftX, y: ground.groundY)
         facingDirection = .right
         applyBodyLayout(neutralBodyLayout(), animated: false, key: "behaviorPose")
         applyHeadFacingLayout()
+    }
+
+    @available(*, deprecated, message: "Use configureGround(_:)")
+    func configureWalkBounds(leftX: CGFloat, rightX: CGFloat, y: CGFloat) {
+        configureGround(MochiGround(groundY: y, walkLeftX: leftX, walkRightX: rightX))
+    }
+
+    private func snapToGround() {
+        guard let ground else { return }
+        position.y = ground.groundY
+    }
+
+    /// Measures the built neutral pose and offsets `content` so the feet, rather
+    /// than the body centre, define y = 0 for the whole node.
+    ///
+    /// Must run after `buildCat()`, which assigns part positions directly, and
+    /// before any animation runs, so the measurement sees the resting pose.
+    private func calibrateGroundContact() {
+        authoredBounds = content.calculateAccumulatedFrame()
+        content.position = groundContactOffset
+    }
+
+    /// Cat-space box covering the drawn character, standing on y = 0.
+    private var characterBounds: CGRect {
+        CGRect(
+            x: authoredBounds.minX,
+            y: 0,
+            width: authoredBounds.width,
+            height: authoredBounds.height
+        )
     }
 
     var isPettingActive: Bool { isPetting }
@@ -258,7 +304,7 @@ final class CatNode: SKNode {
         speechBubble?.removeFromParent()
 
         let bubble = SpeechBubbleNode()
-        bubble.position = CGPoint(x: 0, y: 102)
+        bubble.position = CGPoint(x: 0, y: characterBounds.maxY + 18)
         bubble.zPosition = 180
         addChild(bubble)
         speechBubble = bubble
@@ -274,6 +320,7 @@ final class CatNode: SKNode {
         guard !isPetting else { return }
         behaviorState = state
         clearStateAnimations()
+        snapToGround()
 
         switch state {
         case .idle:
@@ -313,11 +360,13 @@ final class CatNode: SKNode {
         stopIdleSpriteAnimation()
 
         guard idleSpritePlayer.load() else { return false }
+        // The sprite is bottom-anchored, so placing it on the authored feet line
+        // stands it on the same ground as the procedural pose.
         guard idleSpritePlayer.attach(
             to: content,
-            position: .zero,
+            position: CGPoint(x: 0, y: authoredBounds.minY),
             zPosition: 10,
-            targetHeight: idleSpriteTargetHeight
+            characterHeight: idleSpriteCharacterHeight
         ) != nil else {
             return false
         }
@@ -496,19 +545,20 @@ final class CatNode: SKNode {
     // MARK: - Walk
 
     private func startWalkCycle() {
-        guard let bounds = walkBounds else { return }
+        guard let bounds = walkBounds, ground != nil else { return }
         removeAction(forKey: "walk")
-        beginWalkLeg(direction: .right, destinationX: bounds.right, bounds: bounds)
+        beginWalkLeg(direction: .right, destinationX: bounds.right)
     }
 
     private func beginWalkLeg(
         direction: MochiFacingDirection,
-        destinationX: CGFloat,
-        bounds: (left: CGFloat, right: CGFloat, y: CGFloat)
+        destinationX: CGFloat
     ) {
+        guard let bounds = walkBounds else { return }
         turnToFace(direction) { [weak self] in
             guard let self else { return }
-            let move = SKAction.move(to: CGPoint(x: destinationX, y: bounds.y), duration: 4.0)
+            self.snapToGround()
+            let move = SKAction.moveTo(x: destinationX, duration: 4.0)
             move.timingMode = .easeInEaseOut
             self.run(SKAction.sequence([
                 move,
@@ -516,9 +566,9 @@ final class CatNode: SKNode {
                 SKAction.run { [weak self] in
                     guard let self else { return }
                     if destinationX >= bounds.right - 1 {
-                        self.beginWalkLeg(direction: .left, destinationX: bounds.left, bounds: bounds)
+                        self.beginWalkLeg(direction: .left, destinationX: bounds.left)
                     } else {
-                        self.beginWalkLeg(direction: .right, destinationX: bounds.right, bounds: bounds)
+                        self.beginWalkLeg(direction: .right, destinationX: bounds.right)
                     }
                 }
             ]), withKey: "walk")
@@ -760,7 +810,7 @@ final class CatNode: SKNode {
         isPetting = false
         removeAction(forKey: "petting")
         content.removeAction(forKey: "purr")
-        content.position = .zero
+        content.position = groundContactOffset
         content.yScale = 1
 
         purrLines.forEach { $0.removeFromParent() }
@@ -843,7 +893,7 @@ final class CatNode: SKNode {
     func contains(scenePoint: CGPoint) -> Bool {
         guard let scene else { return false }
         let local = convert(scenePoint, from: scene)
-        return CGRect(x: -52, y: -58, width: 104, height: 118).contains(local)
+        return characterBounds.contains(local)
     }
 
     func beginPetting(at scenePoint: CGPoint, completion: @escaping () -> Void) {
@@ -970,7 +1020,7 @@ final class CatNode: SKNode {
 
     @available(*, deprecated, message: "Use MochiBehaviorEngine with applyBehavior(.walk)")
     func startWalking(leftX: CGFloat, rightX: CGFloat, y: CGFloat) {
-        configureWalkBounds(leftX: leftX, rightX: rightX, y: y)
+        configureGround(MochiGround(groundY: y, walkLeftX: leftX, walkRightX: rightX))
         applyWalkPose()
     }
 

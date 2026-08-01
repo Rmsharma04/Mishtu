@@ -3,9 +3,6 @@ import Foundation
 /// Chooses Mochi's next behavior state with weighted randomness and anti-repeat rules.
 @MainActor
 final class MochiBehaviorEngine {
-    /// Keeps the engine alive for the app lifetime — `RedWindowTest` does not retain it.
-    private static var activeInstance: MochiBehaviorEngine?
-
     weak var cat: CatNode?
 
     /// Called whenever Mochi enters a new behavior state.
@@ -46,7 +43,6 @@ final class MochiBehaviorEngine {
     ]
 
     func start(with cat: CatNode) {
-        Self.activeInstance = self
         self.cat = cat
         enter(.idle)
     }
@@ -56,9 +52,8 @@ final class MochiBehaviorEngine {
         stateTimer = nil
         isPetting = false
         resumeState = nil
-        if Self.activeInstance === self {
-            Self.activeInstance = nil
-        }
+        onStateDidChange = nil
+        cat = nil
     }
 
     func handlePet(at scenePoint: CGPoint) {

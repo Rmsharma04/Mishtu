@@ -46,8 +46,6 @@ final class BuiltInMochiQuoteProvider: MochiQuoteProviding {
 /// Fires a speech bubble every 15 minutes when Mochi is idle or sitting.
 @MainActor
 final class MochiSpeechBubbleController {
-    private static var activeInstance: MochiSpeechBubbleController?
-
     private weak var cat: CatNode?
     private weak var behaviorEngine: MochiBehaviorEngine?
     private let quoteProvider: MochiQuoteProviding
@@ -63,7 +61,6 @@ final class MochiSpeechBubbleController {
     }
 
     func start(cat: CatNode, behaviorEngine: MochiBehaviorEngine) {
-        Self.activeInstance = self
         self.cat = cat
         self.behaviorEngine = behaviorEngine
 
@@ -83,9 +80,9 @@ final class MochiSpeechBubbleController {
     func stop() {
         intervalTimer?.invalidate()
         intervalTimer = nil
-        if Self.activeInstance === self {
-            Self.activeInstance = nil
-        }
+        behaviorEngine?.onStateDidChange = nil
+        cat = nil
+        behaviorEngine = nil
     }
 
     deinit {

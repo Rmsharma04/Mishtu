@@ -26,7 +26,9 @@ final class MochiSpriteSheetPlayer {
     private let config: MochiSpriteSheetConfig
     private(set) var spriteNode: SKSpriteNode?
     private var textures: [SKTexture] = []
-    private var framePixelSize = CGSize.zero
+    /// Point size of one trimmed frame, i.e. of the drawn character itself.
+    /// Texture points track the image's DPI, so this is not the pixel count.
+    private var characterPointSize = CGSize.zero
     private var displayScale: CGFloat = 1
 
     init(config: MochiSpriteSheetConfig) {
@@ -53,6 +55,14 @@ final class MochiSpriteSheetPlayer {
         let frameCount = pixelWidth / pixelHeight
         guard frameCount > 0 else { return false }
 
+        // Artwork rarely fills its frame. Trimming the transparent rows below the
+        // character makes the sprite's bottom edge coincide with its feet, so the
+        // node's position can be the ground contact point. Rows are trimmed as a
+        // union across all frames, never per frame, so vertical motion that is
+        // part of the animation survives.
+        let opaqueRows = Self.opaqueRowSpan(in: cgImage) ?? 0..<frameSide
+        let rowsBelowCharacter = frameSide - opaqueRows.upperBound
+
         let baseTexture = SKTexture(image: image)
         baseTexture.filteringMode = .linear
         _ = baseTexture.size()
@@ -64,11 +74,12 @@ final class MochiSpriteSheetPlayer {
         frames.reserveCapacity(frameCount)
 
         for index in 0..<frameCount {
+            // Width is left untrimmed so horizontal centring is unaffected.
             let rect = CGRect(
                 x: side * CGFloat(index) / totalWidth,
-                y: 0,
+                y: CGFloat(rowsBelowCharacter) / side,
                 width: side / totalWidth,
-                height: 1
+                height: CGFloat(opaqueRows.count) / side
             )
             let texture = SKTexture(rect: rect, in: baseTexture)
             texture.filteringMode = .linear
@@ -77,13 +88,18 @@ final class MochiSpriteSheetPlayer {
         }
 
         textures = frames
-        framePixelSize = CGSize(width: frameSide, height: frameSide)
+        characterPointSize = frames.first?.size() ?? .zero
         return true
     }
 
     /// Attaches (or reuses) the sprite node on `parent`.
+    ///
+    /// The node is anchored at its bottom edge, so `position` is where the
+    /// character's feet land. `characterHeight` is the drawn height of the cat in
+    /// points, measured after trimming, so it stays stable if the artwork's
+    /// padding or DPI changes.
     @discardableResult
-    func attach(to parent: SKNode, position: CGPoint, zPosition: CGFloat, targetHeight: CGFloat) -> SKSpriteNode? {
+    func attach(to parent: SKNode, position: CGPoint, zPosition: CGFloat, characterHeight: CGFloat) -> SKSpriteNode? {
         guard load(), let firstTexture = textures.first else { return nil }
 
         let node: SKSpriteNode
@@ -91,16 +107,16 @@ final class MochiSpriteSheetPlayer {
             node = existing
         } else {
             node = SKSpriteNode(texture: firstTexture)
-            node.anchorPoint = CGPoint(x: 0.5, y: 0.5)
             parent.addChild(node)
             spriteNode = node
         }
 
+        node.anchorPoint = CGPoint(x: 0.5, y: 0)
         node.position = position
         node.zPosition = zPosition
         node.isHidden = false
 
-        displayScale = targetHeight / max(framePixelSize.height, 1)
+        displayScale = characterHeight / max(characterPointSize.height, 1)
         node.setScale(displayScale)
         return node
     }
@@ -134,6 +150,55 @@ final class MochiSpriteSheetPlayer {
     }
 
     // MARK: - Loading helpers
+
+    /// Rows of `cgImage`, measured from the top, that contain any non-transparent
+    /// pixel. Returns `nil` for a fully transparent image.
+    private static func opaqueRowSpan(in cgImage: CGImage, alphaThreshold: UInt8 = 8) -> Range<Int>? {
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else { return nil }
+
+        // Redraw into a known RGBA8 layout so the source's own format can't
+        // change where the alpha byte sits. Row 0 of the buffer is the top row.
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+        let redrawn = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(
+                data: raw.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard redrawn else { return nil }
+
+        var firstOpaque: Int?
+        var lastOpaque: Int?
+        for row in 0..<height {
+            let rowStart = row * bytesPerRow
+            var alphaIndex = rowStart + 3
+            var isOpaque = false
+            while alphaIndex < rowStart + bytesPerRow {
+                if pixels[alphaIndex] > alphaThreshold {
+                    isOpaque = true
+                    break
+                }
+                alphaIndex += 4
+            }
+            if isOpaque {
+                if firstOpaque == nil { firstOpaque = row }
+                lastOpaque = row
+            }
+        }
+
+        guard let firstOpaque, let lastOpaque else { return nil }
+        return firstOpaque..<(lastOpaque + 1)
+    }
 
     private static func loadImage(named name: String, subdirectories: [String?]) -> NSImage? {
         for subdirectory in subdirectories {

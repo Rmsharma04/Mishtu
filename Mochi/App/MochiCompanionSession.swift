@@ -28,13 +28,18 @@ private final class MochiClickableSKView: SKView {
 final class MochiCompanionSession {
     private var window: NSWindow?
     private var skView: MochiClickableSKView?
-    private var scene: SKScene?
+    private var scene: MochiCompanionScene?
     private var cat: CatNode?
+    private var world: MochiWorld?
+    private var physics: MochiPhysicsController?
+    private var debugOverlay: MochiPhysicsDebugOverlay?
     private var behaviorEngine: MochiBehaviorEngine?
     private var speechBubbleController: MochiSpeechBubbleController?
     private var cursorTimer: Timer?
 
-    private let windowSize = NSSize(width: 400, height: 400)
+    /// Companion strip size. Wider than the original 400pt test window so walks
+    /// have more room, but nowhere near the full-screen harness used while debugging.
+    private let windowSize = NSSize(width: 560, height: 400)
     private let cursorTick: TimeInterval = 0.05
 
     var isRunning: Bool { window != nil }
@@ -73,19 +78,35 @@ final class MochiCompanionSession {
         let skView = MochiClickableSKView(frame: NSRect(origin: .zero, size: windowSize))
         skView.allowsTransparency = true
 
-        let scene = SKScene(size: windowSize)
-        scene.backgroundColor = .clear
-        scene.scaleMode = .resizeFill
-
+        // Measure the cat before building the World so walk walls use real body width.
         let cat = CatNode()
-        scene.addChild(cat)
-        cat.configureGround(MochiGround.bottomOfScreen(
+        let world = MochiWorld.desktopCompanion(
             sceneSize: windowSize,
             screenFrame: screen.frame,
-            visibleFrame: screen.visibleFrame
-        ))
+            visibleFrame: screen.visibleFrame,
+            characterClearance: cat.characterClearance()
+        )
+        let bounds = world.walkableBounds
+        let physics = MochiPhysicsController(
+            position: CGPoint(x: bounds.minX, y: bounds.groundY)
+        )
+
+        let scene = MochiCompanionScene(size: windowSize)
+        scene.backgroundColor = .clear
+        scene.scaleMode = .resizeFill
+        scene.world = world
+        scene.physics = physics
+
+        scene.addChild(cat)
+        cat.attach(world: world, physics: physics)
+        cat.syncRenderPosition(from: physics)
+
+        let debugOverlay = MochiPhysicsDebugOverlay()
+        scene.addChild(debugOverlay)
+        scene.debugOverlay = debugOverlay
 
         let behaviorEngine = MochiBehaviorEngine()
+        scene.cat = cat
         behaviorEngine.start(with: cat)
 
         skView.cat = cat
@@ -103,6 +124,9 @@ final class MochiCompanionSession {
         self.skView = skView
         self.scene = scene
         self.cat = cat
+        self.world = world
+        self.physics = physics
+        self.debugOverlay = debugOverlay
         self.behaviorEngine = behaviorEngine
         self.speechBubbleController = speechBubbleController
 
@@ -115,6 +139,13 @@ final class MochiCompanionSession {
     func shutDown() {
         guard window != nil || cursorTimer != nil else { return }
 
+        // Stop the render loop and the physics tick before anything else, so no
+        // frame can run against objects that are being released, and nothing can
+        // schedule fresh actions behind the teardown.
+        skView?.isPaused = true
+        scene?.isPaused = true
+        scene?.teardown()
+
         cursorTimer?.invalidate()
         cursorTimer = nil
 
@@ -123,6 +154,13 @@ final class MochiCompanionSession {
 
         behaviorEngine?.stop()
         behaviorEngine = nil
+
+        physics?.stop()
+        physics = nil
+        world = nil
+
+        debugOverlay?.teardown()
+        debugOverlay = nil
 
         cat?.removeAllActions()
         cat?.removeFromParent()

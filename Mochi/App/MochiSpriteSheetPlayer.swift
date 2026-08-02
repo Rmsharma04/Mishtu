@@ -37,6 +37,12 @@ final class MochiSpriteSheetPlayer {
 
     var isReady: Bool { !textures.isEmpty }
 
+    /// Trimmed frame size in texture points after a successful `load()`.
+    var loadedCharacterPointSize: CGSize? {
+        guard characterPointSize.width > 0, characterPointSize.height > 0 else { return nil }
+        return characterPointSize
+    }
+
     /// Loads the sprite sheet from the app bundle. Returns `false` when missing or invalid.
     @discardableResult
     func load() -> Bool {

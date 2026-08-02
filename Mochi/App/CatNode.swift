@@ -1,6 +1,7 @@
 import SpriteKit
 
-/// Procedural cat built entirely from SKShapeNodes — no images, sprites, or physics.
+/// Procedural cat built from SKShapeNodes / sprites. World position is owned by
+/// `MochiPhysicsController`; this node only renders that position each frame.
 final class CatNode: SKNode {
     private let content = SKNode()
     private let headGroup = SKNode()
@@ -36,12 +37,15 @@ final class CatNode: SKNode {
     private let returnResponse: TimeInterval = 0.65
     private let lookTick: TimeInterval = 0.05
 
-    private var walkBounds: (left: CGFloat, right: CGFloat)?
-    private var ground: MochiGround?
+    private weak var world: MochiWorld?
+    private weak var physics: MochiPhysicsController?
     private var isSleeping = false
     private var isPetting = false
     private var speechBubble: SpeechBubbleNode?
     private var behaviorState: MochiBehaviorState = .idle
+
+    /// Exposed for debug HUD when the behavior engine is unavailable.
+    var currentBehaviorState: MochiBehaviorState { behaviorState }
 
     private let walkEyeReachRatio: CGFloat = 0.42
 
@@ -117,23 +121,19 @@ final class CatNode: SKNode {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configureGround(_ ground: MochiGround) {
-        self.ground = ground
-        walkBounds = (ground.walkLeftX, ground.walkRightX)
-        position = CGPoint(x: ground.walkLeftX, y: ground.groundY)
+    /// Wires environment and physics. Does not set `position` — the scene copies
+    /// `physics.position` every frame via `syncRenderPosition(from:)`.
+    func attach(world: MochiWorld, physics: MochiPhysicsController) {
+        self.world = world
+        self.physics = physics
         facingDirection = .right
         applyBodyLayout(neutralBodyLayout(), animated: false, key: "behaviorPose")
         applyHeadFacingLayout()
     }
 
-    @available(*, deprecated, message: "Use configureGround(_:)")
-    func configureWalkBounds(leftX: CGFloat, rightX: CGFloat, y: CGFloat) {
-        configureGround(MochiGround(groundY: y, walkLeftX: leftX, walkRightX: rightX))
-    }
-
-    private func snapToGround() {
-        guard let ground else { return }
-        position.y = ground.groundY
+    /// Renders the physics body's feet position. Sole writer of `position`.
+    func syncRenderPosition(from physics: MochiPhysicsController) {
+        position = physics.position
     }
 
     /// Measures the built neutral pose and offsets `content` so the feet, rather
@@ -154,6 +154,42 @@ final class CatNode: SKNode {
             width: authoredBounds.width,
             height: authoredBounds.height
         )
+    }
+
+    /// Horizontal clearance derived from the current rendered body (procedural
+    /// and/or sprite). Adapts automatically when artwork size or scale changes.
+    func characterClearance(
+        margin: CGFloat = MochiCharacterClearance.defaultMargin
+    ) -> MochiCharacterClearance {
+        let proceduralLeft = max(0, -characterBounds.minX)
+        let proceduralRight = max(0, characterBounds.maxX)
+
+        var left = proceduralLeft
+        var right = proceduralRight
+
+        if let sprite = idleSpritePlayer.spriteNode {
+            // `size` is unscaled; visual width uses the absolute xScale.
+            let spriteHalf = abs(sprite.xScale) * sprite.size.width / 2
+            left = max(left, spriteHalf)
+            right = max(right, spriteHalf)
+        } else if idleSpritePlayer.load(), let size = idleSpritePlayer.loadedCharacterPointSize {
+            // Sprite not attached yet — estimate from the sheet at the idle draw height.
+            let scale = idleSpriteCharacterHeight / max(size.height, 1)
+            let spriteHalf = size.width * scale / 2
+            left = max(left, spriteHalf)
+            right = max(right, spriteHalf)
+        }
+
+        return MochiCharacterClearance.fromBodyExtents(
+            left: left,
+            right: right,
+            margin: margin
+        )
+    }
+
+    /// Pushes the latest measured body size into the World so walk walls stay correct.
+    func refreshWorldCharacterClearance() {
+        world?.updateCharacterClearance(characterClearance())
     }
 
     var isPettingActive: Bool { isPetting }
@@ -320,7 +356,6 @@ final class CatNode: SKNode {
         guard !isPetting else { return }
         behaviorState = state
         clearStateAnimations()
-        snapToGround()
 
         switch state {
         case .idle:
@@ -376,6 +411,7 @@ final class CatNode: SKNode {
         idleSpritePlayer.applyFacing(facingDirection)
         idleSpritePlayer.play()
         isIdleSpriteActive = true
+        refreshWorldCharacterClearance()
         return true
     }
 
@@ -545,34 +581,43 @@ final class CatNode: SKNode {
     // MARK: - Walk
 
     private func startWalkCycle() {
-        guard let bounds = walkBounds, ground != nil else { return }
+        guard let world else { return }
         removeAction(forKey: "walk")
-        beginWalkLeg(direction: .right, destinationX: bounds.right)
+        let bounds = world.walkableBounds
+        beginWalkLeg(direction: .right, destinationX: bounds.maxX)
     }
 
     private func beginWalkLeg(
         direction: MochiFacingDirection,
         destinationX: CGFloat
     ) {
-        guard let bounds = walkBounds else { return }
+        guard physics != nil, world != nil else { return }
         turnToFace(direction) { [weak self] in
-            guard let self else { return }
-            self.snapToGround()
-            let move = SKAction.moveTo(x: destinationX, duration: 4.0)
-            move.timingMode = .easeInEaseOut
-            self.run(SKAction.sequence([
-                move,
-                SKAction.wait(forDuration: 1.0),
-                SKAction.run { [weak self] in
-                    guard let self else { return }
-                    if destinationX >= bounds.right - 1 {
-                        self.beginWalkLeg(direction: .left, destinationX: bounds.left)
-                    } else {
-                        self.beginWalkLeg(direction: .right, destinationX: bounds.right)
-                    }
-                }
-            ]), withKey: "walk")
+            guard let self, let physics = self.physics else { return }
+            guard self.behaviorState == .walk else { return }
+
+            physics.onArrivedAtTarget = { [weak self] in
+                self?.handleWalkArrival(at: destinationX)
+            }
+            physics.setWalkTarget(x: destinationX)
         }
+    }
+
+    private func handleWalkArrival(at destinationX: CGFloat) {
+        guard behaviorState == .walk, let world else { return }
+        let bounds = world.walkableBounds
+
+        run(SKAction.sequence([
+            SKAction.wait(forDuration: 1.0),
+            SKAction.run { [weak self] in
+                guard let self, self.behaviorState == .walk else { return }
+                if destinationX >= bounds.maxX - 1 {
+                    self.beginWalkLeg(direction: .left, destinationX: bounds.minX)
+                } else {
+                    self.beginWalkLeg(direction: .right, destinationX: bounds.maxX)
+                }
+            }
+        ]), withKey: "walk")
     }
 
     private func startWalkAnimations() {
@@ -692,6 +737,7 @@ final class CatNode: SKNode {
     private func clearStateAnimations() {
         stopIdleSpriteAnimation()
 
+        physics?.stop()
         removeAction(forKey: "walk")
         removeAction(forKey: "turnGate")
         headGroup.removeAction(forKey: "turn")
@@ -1020,7 +1066,9 @@ final class CatNode: SKNode {
 
     @available(*, deprecated, message: "Use MochiBehaviorEngine with applyBehavior(.walk)")
     func startWalking(leftX: CGFloat, rightX: CGFloat, y: CGFloat) {
-        configureGround(MochiGround(groundY: y, walkLeftX: leftX, walkRightX: rightX))
+        _ = leftX
+        _ = rightX
+        _ = y
         applyWalkPose()
     }
 

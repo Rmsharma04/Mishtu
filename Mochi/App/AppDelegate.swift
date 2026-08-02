@@ -7,6 +7,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var terminationSignalSource: DispatchSourceSignal?
 
+    /// Delivers termination signals independently of main-thread load.
+    private let signalQueue = DispatchQueue(label: "com.mochi.desktop.termination-signal")
+    private let gracefulTerminationTimeout: TimeInterval = 2
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         retireOtherInstances()
         installTerminationSignalHandler()
@@ -55,12 +59,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// `SIGTERM` otherwise kills the process outright and skips
     /// `applicationWillTerminate`, leaving the teardown above unrun.
+    ///
+    /// Intercepting it also disables the kernel's default kill, so the graceful
+    /// path becomes the *only* way the signal can end the process. The handler
+    /// therefore runs on its own queue rather than the main one — a busy or
+    /// wedged main thread must never be able to turn a termination signal into an
+    /// unkillable, click-stealing overlay — and the signal's default behaviour is
+    /// restored if the graceful shutdown does not finish in time.
     private func installTerminationSignalHandler() {
         signal(SIGTERM, SIG_IGN)
 
-        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        let queue = signalQueue
+        let grace = gracefulTerminationTimeout
+
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: queue)
         source.setEventHandler {
-            NSApp.terminate(nil)
+            DispatchQueue.main.async {
+                NSApp.terminate(nil)
+            }
+
+            queue.asyncAfter(deadline: .now() + grace) {
+                signal(SIGTERM, SIG_DFL)
+                raise(SIGTERM)
+            }
         }
         source.resume()
         terminationSignalSource = source
